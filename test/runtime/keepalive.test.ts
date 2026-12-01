@@ -2,8 +2,9 @@
  * The location keep-alive (#310, #350, src/keepalive.ts) against the spy context: the loop starts after setup returns;
  * each tick creates a child under one long-lived parent (the create is the touch; a rename is not) and removes the
  * children the earlier ticks left. It reuses a parent from storage, creates a new one when the parent is gone, keeps a
- * failed create or remove for a later tick instead of leaking it, stops with its generation, never runs with
- * `keepAlive: false`, keeps one generation as the owner, and leaves the sessions out of the history index and usage.
+ * failed create or remove for a later tick instead of leaking it, archives the parent once so the lists do not show it,
+ * stops with its generation, never runs with `keepAlive: false`, keeps one generation as the owner, and leaves the
+ * sessions out of the history index and usage.
  *
  * The interval is shortened with `PLUGBOARD_KEEPALIVE_INTERVAL_MS` (read at setup): the real one is 30 minutes.
  */
@@ -14,10 +15,12 @@ import { parseOptions } from "../../src/config.js"
 import { KEEP_ALIVE_CHILDREN, KEEP_ALIVE_INTERVAL_MS, KEEP_ALIVE_KEY, KEEP_ALIVE_TITLE, keepAliveIntervalMs } from "../../src/keepalive.js"
 import { sessionStore } from "../../src/runtime.js"
 import { until } from "../support/fixtures.js"
+import { captureLogs } from "../support/logs.js"
 import { spyContext, type SpyCall, type SpyContext } from "../support/plugin-context.js"
 import { freePort, isolateRuntime } from "../support/runtime.js"
 
 isolateRuntime()
+const logs = captureLogs()
 
 const savedInterval = process.env.PLUGBOARD_KEEPALIVE_INTERVAL_MS
 beforeEach(() => {
@@ -35,7 +38,7 @@ const options = async (extra: Record<string, unknown> = {}) => ({ listen: { port
  * and a child create under one answers the same (a missing parent). `failing.create` makes every create fail, and
  * `failing.remove` ids answer a remove with an error that is not NotFound.
  */
-function fakeHost(input: { stored?: Record<string, string>; deleted?: string[]; orphanRoots?: boolean } = {}) {
+function fakeHost(input: { stored?: Record<string, string>; deleted?: string[]; orphanRoots?: boolean; archiveFails?: boolean } = {}) {
   const storage = new Map(Object.entries(input.stored ?? {}))
   const deleted = new Set(input.deleted ?? [])
   const failing = { create: false, put: false, remove: new Set<string>() }
@@ -60,6 +63,8 @@ function fakeHost(input: { stored?: Record<string, string>; deleted?: string[]; 
         if (failing.remove.has(input.sessionID)) return Effect.fail({ _tag: "Session.Unavailable" })
         return deleted.has(input.sessionID) ? Effect.fail({ _tag: "Session.NotFoundError" }) : Effect.void
       },
+      // The update input is not modelled by the spy's types; the keep-alive sends `{ sessionID, archived }`.
+      "session.update": () => (input.archiveFails ? Effect.fail({ _tag: "Session.Unavailable" }) : Effect.void),
     },
   }
 }
@@ -135,15 +140,13 @@ describe("#310 the keep-alive runs after setup, on the interval", () => {
     expect(childCreates(spy)[0]!.args[0]).toEqual({ title: KEEP_ALIVE_TITLE, parentID: "ses_keep_1" })
   })
 
-  test("#751 the parent is archived as soon as it is created, so it is not a row in the lists", async () => {
+  test("#751 the parent is archived once, when it is created, and no child is archived", async () => {
     const host = fakeHost()
     const { spy } = load(await options(), "/projects/a", host.respond)
-    await until(async () => childCreates(spy).length >= 1, 2_000, "a child under the new parent")
+    await until(async () => removes(spy).length >= 2, 2_000, "two ticks")
     expect(callsOf(spy, "session.update")).toEqual([expect.objectContaining({ args: [{ sessionID: "ses_keep_1", archived: true }] })])
-    // The archive lands between the parent's create and its stored id, and the keep-alive goes on.
-    const updates = spy.calls.filter((call) => call.path === "session.update")
-    expect(updates[0]!.phase).toBe("after-setup")
-    expect(callsOf(spy, "session.update").every((call) => (call.args[0] as { sessionID: string }).sessionID === "ses_keep_1")).toBe(true)
+    // The archive lands after setup, and the keep-alive goes on.
+    expect(callsOf(spy, "session.update")[0]!.phase).toBe("after-setup")
   })
 
   test("a parent stored by an earlier plugboard is reused as the parent; only children are created", async () => {
@@ -151,8 +154,23 @@ describe("#310 the keep-alive runs after setup, on the interval", () => {
     const { spy } = load(await options(), "/projects/a", host.respond)
     await until(async () => childCreates(spy).length >= 1, 2_000, "a child under the stored parent")
     expect(parentCreates(spy)).toEqual([])
-    expect(callsOf(spy, "session.update")).toEqual([])
     expect((childCreates(spy)[0]!.args[0] as { parentID: string }).parentID).toBe("ses_old")
+  })
+
+  test("#751 a stored parent is archived too, once, so an existing install loses its visible row after the upgrade", async () => {
+    const host = fakeHost({ stored: { [KEEP_ALIVE_KEY]: "ses_old" } })
+    const { spy } = load(await options(), "/projects/a", host.respond)
+    await until(async () => removes(spy).length >= 2, 2_000, "two ticks")
+    expect(callsOf(spy, "session.update")).toEqual([expect.objectContaining({ args: [{ sessionID: "ses_old", archived: true }] })])
+  })
+
+  test("an archive the host refuses does not fail the tick: it warns and the children go on", async () => {
+    const host = fakeHost({ archiveFails: true })
+    const { spy } = load(await options(), "/projects/a", host.respond)
+    await until(async () => removes(spy).length >= 2, 2_000, "two ticks despite the failed archive")
+    expect(childCreates(spy).length).toBeGreaterThanOrEqual(2)
+    expect(logs.of("location.keepalive_archive_failed")).toHaveLength(1)
+    expect(trackedIDs(host).length).toBe(1)
   })
 
   test("a parent that is gone is created again, and the children follow it", async () => {

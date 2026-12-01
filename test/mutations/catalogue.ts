@@ -535,8 +535,8 @@ export const MUTATIONS: readonly Mutation[] = [
     id: "I31-hidden-session-not-archived",
     invariant: "I31",
     file: "src/session/caller.ts",
-    find: "        if (hidden) await archive(sessionID)",
-    replace: "        if (false) await archive(sessionID)",
+    find: "        if (hidden) await raceAbort(archive(sessionID), context.signal)",
+    replace: "        if (false) await raceAbort(archive(sessionID), context.signal)",
     tests: ["test/session/hidden.test.ts"],
   },
   {

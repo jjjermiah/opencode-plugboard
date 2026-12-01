@@ -564,10 +564,15 @@ export function createSessionCaller(deps: SessionCallerDeps): ModelCaller {
             ...(parent === undefined ? {} : { parentID: parent }),
           })
           return raceAbort(creating, context.signal).catch((error) => {
-            // The host keeps creating after the abort. A session that lands now is in no index, so it is removed.
+            // The host keeps creating after the abort. A session that lands now is in no index, so it is removed; when the
+            // app hides its sessions and that removal fails, it is archived instead, so the root does not stay visible.
             if (context.signal.aborted)
               void creating.then(
-                (late) => port.remove(late.id).catch((removeError) => logError("session.late_remove_failed", { requestID, app, sessionID: late.id, error: describeError(removeError) })),
+                (late) =>
+                  port.remove(late.id).catch(async (removeError) => {
+                    logError("session.late_remove_failed", { requestID, app, sessionID: late.id, error: describeError(removeError) })
+                    if (hidden) await archive(late.id)
+                  }),
                 () => {},
               )
             throw error
@@ -584,14 +589,15 @@ export function createSessionCaller(deps: SessionCallerDeps): ModelCaller {
           created = await makeChild(parentID)
         }
         sessionID = String(created.id)
-        // #751: archived right after it exists, before the prompt and before the request is registered. The host keeps it
-        // out of every list, and an in-process prompt leaves it archived (only a person's HTTP prompt unarchives).
-        if (hidden) await archive(sessionID)
         sessions.register({ sessionID, app, requestID, request, collector, prelude })
         if (debugEnabled()) logDebug("session.created", { requestID, app, sessionID })
 
         context.signal.addEventListener("abort", onAbort, { once: true })
         if (context.signal.aborted) return onAbort()
+        // #751: archived before the prompt, after ownership exists (registered, and `onAbort` wired), and raced with the request
+        // signal: a client that leaves while the host stalls settles here, and `finally` then interrupts and releases the session
+        // like any other run that never prompted.
+        if (hidden) await raceAbort(archive(sessionID), context.signal)
 
         // The history id is known from here on: tell the front-end before the first event.
         try {

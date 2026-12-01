@@ -14,10 +14,12 @@
  * Location (the plugin's own), so either restarts the timer.
  *
  * One long-lived parent, titled `plugboard keep-alive`, is created once in this Location and kept
- * in plugin storage (its id under `KEEP_ALIVE_KEY`). Each tick creates a child under it, so OpenCode
- * lists show one stable row (children are hidden from the root list). The children still to remove
- * are kept in plugin storage (`KEEP_ALIVE_CHILDREN`), so a failed remove or write is retried on a later
- * tick instead of leaking a session.
+ * in plugin storage (its id under `KEEP_ALIVE_KEY`). It is archived once, whether it was just created
+ * or stored by an earlier run, so it is not a row in OpenCode's lists (#751). Each tick creates a
+ * child under it, so the create (a durable event carrying the Location) keeps the Location warm; the
+ * children are hidden by their parent. The children still to remove are kept in plugin storage
+ * (`KEEP_ALIVE_CHILDREN`), so a failed remove or write is retried on a later tick instead of leaking a
+ * session.
  *
  * None of these sessions is prompted, registered with the session store (so none is in the history
  * index, pruned, or counted in usage) or reaches the usage recorder, because only request handling does
@@ -41,6 +43,12 @@ export interface KeepAliveHost {
   put(key: string, value: string): Promise<void>
   /** Creates the parent session in this Location, with the keep-alive's permissions, and returns its id. */
   createRoot(title: string): Promise<string>
+  /**
+   * Archives a session so OpenCode's lists do not show it. Attempted once per session per host (one host per plugin
+   * generation), never rejects: a host without `archived` (2.0.x) leaves the session visible and logs a warning, and the
+   * tick goes on.
+   */
+  archive(sessionID: string): Promise<void>
   /** Creates a child of `parentID` (in the parent's Location). Resolves `undefined` when the parent no longer exists. */
   createChild(title: string, parentID: string): Promise<string | undefined>
   /** Deletes a session. Resolves when it is gone, including when it was already deleted. Rejects on any other failure. */
@@ -74,6 +82,8 @@ async function createParent(host: KeepAliveHost): Promise<string> {
 export async function keepAliveOnce(host: KeepAliveHost): Promise<void> {
   let parent = await host.get(KEEP_ALIVE_KEY)
   if (parent === undefined) parent = await createParent(host)
+  // #751: a parent stored by an earlier run is archived too, so an existing install loses its visible row after the upgrade.
+  await host.archive(parent)
   let child = await host.createChild(KEEP_ALIVE_TITLE, parent)
   if (child === undefined) {
     parent = await createParent(host)

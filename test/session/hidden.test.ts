@@ -13,7 +13,7 @@ import { createSessionCaller } from "../../src/session/caller.js"
 import { MissingParentError } from "../../src/session/host.js"
 import { recordSession, sweepSessions } from "../../src/session/prune.js"
 import { createSessionStore } from "../../src/session/state.js"
-import { plugRequest } from "../support/fixtures.js"
+import { plugRequest, gate, until } from "../support/fixtures.js"
 import { captureLogs } from "../support/logs.js"
 import { bus, FakeHistoryPort, FakeSessionPort } from "../support/session.js"
 import { FakeStorage } from "../support/usage.js"
@@ -186,17 +186,69 @@ describe("sessions.hideFromList: archived root request sessions (#751)", () => {
     expect(after.port.archived).toEqual([after.port.created[0]!.id])
   })
 
-  test("at the anchor cap the hidden request is a root, still archived, with no parent warning", async () => {
+  test("at the prompt-cache anchor cap a hidden request is a root, still archived, and no anchor is made", async () => {
     const storage = new FakeStorage()
-    // A stored per-user record from an earlier `scope: user` config fills the cap of 1; it is never dropped.
+    // A stored per-user record from an earlier `scope: user` config fills the cap of 1; the app-scope anchor cannot be made.
     await storage.put("affinity/bot/anchor/user/alice", JSON.stringify({ sessionID: "ses_old" }))
-    const run = setup({ hideFromList: true, promptCache: { affinity: "off", scope: "app", maxAnchors: 1 }, storage })
-    for (let turn = 0; turn < 3; turn++) expect(hasError(await drain(run.caller.stream(plugRequest(), context())))).toBe(false)
+    const run = setup({ hideFromList: true, promptCache: { affinity: "anchor", scope: "app", maxAnchors: 1 }, storage })
+    for (let turn = 0; turn < 2; turn++) expect(hasError(await drain(run.caller.stream(plugRequest(), context())))).toBe(false)
     expect(parents(run.port)).toHaveLength(0)
-    expect(run.port.created).toHaveLength(3)
+    expect(run.port.created).toHaveLength(2)
     expect(run.port.created.every((created) => created.parentID === undefined)).toBe(true)
-    expect(run.port.archived).toHaveLength(3)
-    expect(logs.of("sessions.hide_from_list_parent_unavailable")).toHaveLength(0)
+    expect(run.port.archived).toEqual(run.port.created.map((created) => created.id))
+  })
+
+  test("hideFromList with promptCache off ignores stored anchor records: the request is a root and the records stay", async () => {
+    const storage = new FakeStorage()
+    await storage.put(APP_RECORD, JSON.stringify({ sessionID: "ses_stale" }))
+    const run = setup({ hideFromList: true, promptCache: { affinity: "off", scope: "app", maxAnchors: 1 }, storage })
+    expect(hasError(await drain(run.caller.stream(plugRequest(), context())))).toBe(false)
+    expect(run.port.created).toHaveLength(1)
+    expect(run.port.created[0]!.parentID).toBeUndefined()
+    expect(run.port.archived).toEqual([run.port.created[0]!.id])
+    expect(storage.values.has(APP_RECORD)).toBe(true)
+  })
+
+  test("an abort while the archive is in flight settles: the session is registered, interrupted and never prompted", async () => {
+    const run = setup({ hideFromList: true })
+    const held = gate()
+    run.port.script.archive = () => held.promise
+    const controller = new AbortController()
+    const drained = drain(run.caller.stream(plugRequest(), context({ signal: controller.signal })))
+    await until(() => run.port.archived.length === 1, 1_000, "the archive call")
+    const sessionID = run.port.created[0]!.id
+    expect(run.sessions.size()).toBe(1)
+    controller.abort({ kind: "disconnect" })
+    const events = await drained
+    expect(held.opened).toBe(false)
+    expect(hasError(events)).toBe(false)
+    expect(run.port.prompted).toEqual([])
+    expect(run.port.interrupted).toEqual([sessionID])
+    expect(run.port.removed).toEqual([])
+    expect(run.sessions.size()).toBe(0)
+    held.open()
+  })
+
+  test("a late create that cannot be removed is archived instead, so no visible root is left", async () => {
+    const run = setup({ hideFromList: true })
+    const created = gate<{ id: string }>()
+    let called = false
+    run.port.script.create = () => {
+      called = true
+      return created.promise
+    }
+    run.port.script.remove = async () => {
+      throw new Error("remove failed")
+    }
+    const controller = new AbortController()
+    const drained = drain(run.caller.stream(plugRequest(), context({ signal: controller.signal })))
+    await until(() => called, 1_000, "the pending create")
+    controller.abort({ kind: "disconnect" })
+    expect(hasError(await drained)).toBe(false)
+    created.open({ id: "ses_late" })
+    await until(() => run.port.archived.includes("ses_late"), 1_000, "the late session archived")
+    expect(logs.of("session.late_remove_failed")).toHaveLength(1)
+    expect(run.port.removed).toEqual(["ses_late"])
   })
 
   test("the request still gets its history record, and pruning removes the archived root session", async () => {

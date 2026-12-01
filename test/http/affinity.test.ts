@@ -42,6 +42,26 @@ async function real() {
   return { port }
 }
 
+/** `real()` with another option set and its app policies: `sessions.hideFromList` with a per-user anchor. */
+async function realHiddenPerUser() {
+  const port = new FakeSessionPort()
+  const sessions = createSessionStore()
+  port.script.prompt = async (input) => {
+    queueMicrotask(() => [bus(input.sessionID).textDelta("ok"), bus(input.sessionID).stepEnded("stop"), bus(input.sessionID).executionSucceeded()].forEach((event) => sessions.dispatch(event)))
+  }
+  const caller = createSessionCaller({
+    port,
+    sessions,
+    maxTools: 4,
+    hideFromList: true,
+    promptCache: { affinity: "anchor", scope: "user" },
+    apps: { bot: { systemMode: "prepend", tools: true, sessions: { hideFromList: true }, promptCache: { affinity: "anchor", scope: "user" } } },
+    affinity: createAffinity({ storage: new FakeStorage() }),
+  })
+  server = await startRoute({ caller, options: { models: ["test/*"], keys: { bot: "k-bot" }, sessions: { hideFromList: true }, promptCache: { affinity: "anchor", scope: "user" } } })
+  return { port }
+}
+
 const message = [{ role: "user", content: "hi" }]
 const requests: Array<[string, SendInit]> = [
   ["chat", { method: "POST", path: "/v1/chat/completions", headers: {}, body: { model: "test/echo", messages: message } }],
@@ -72,5 +92,33 @@ describe("x-plugboard-affinity: apps without the option", () => {
     expect(reply.headers["x-plugboard-affinity"]).toBeUndefined()
     expect(port.created).toHaveLength(1)
     expect(port.created[0]!.parentID).toBeUndefined()
+  })
+})
+
+describe("#751 sessions.hideFromList with a per-user anchor", () => {
+  const chat = (user?: string) => ({ method: "POST" as const, path: "/v1/chat/completions", headers: BOT, body: { model: "test/echo", messages: message, ...(user === undefined ? {} : { user }) } })
+
+  test("each named user gets an anchor, archived with its child; a request without a user gets no anchor", async () => {
+    const { port } = await realHiddenPerUser()
+    const alice = await server!.send(chat("alice"))
+    const bob = await server!.send(chat("bob"))
+    const anonymous = await server!.send(chat())
+    for (const reply of [alice, bob, anonymous]) expect(reply.status).toBe(200)
+    expect(alice.headers["x-plugboard-affinity"]).toBe("anchor")
+    expect(bob.headers["x-plugboard-affinity"]).toBe("anchor")
+    expect(anonymous.headers["x-plugboard-affinity"]).toBe("none")
+
+    const anchors = port.created.filter((created) => created.title === "plugboard: bot")
+    const children = port.created.filter((created) => created.title !== "plugboard: bot")
+    expect(anchors).toHaveLength(2)
+    expect(children).toHaveLength(3)
+    for (const anchor of anchors) expect(port.archived).toContain(anchor.id)
+    for (const child of children) expect(port.archived).toContain(child.id)
+
+    // Alice and Bob are each under their own anchor; the request with no user is a root.
+    const anonymousChild = children.at(-1)!
+    expect(anonymousChild.parentID).toBeUndefined()
+    const parentsOfChildren = children.slice(0, 2).map((child) => child.parentID)
+    expect(new Set(parentsOfChildren)).toEqual(new Set(anchors.map((anchor) => anchor.id)))
   })
 })

@@ -21,7 +21,7 @@ Work is tracked in [GitHub issues](https://github.com/jjjermiah/opencode-plugboa
 
 ### Fixed
 
-- **The keep-alive parent is archived once it is created** ([#751](https://github.com/jjjermiah/opencode-plugboard/issues/751)). `plugboard keep-alive` was the one stable plugboard row in OpenCode's session lists; it is archived right after creation, and a failed archive logs and leaves the tick running.
+- **The keep-alive parent is archived** ([#751](https://github.com/jjjermiah/opencode-plugboard/issues/751)). `plugboard keep-alive` was the one stable plugboard row in OpenCode's session lists. It is archived when it is created, and a parent stored by an earlier version is archived the first time a tick reuses it, so an existing row disappears after the upgrade. A host that refuses the archive logs a warning and leaves the tick running.
 
 ## [0.68.0] - 2026-11-27: Hands Off Their Children
 
