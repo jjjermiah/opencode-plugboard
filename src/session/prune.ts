@@ -28,7 +28,7 @@ export interface SessionLimits {
   /** Delete sessions older than this many days. */
   readonly maxAgeDays?: number
   /**
-   * Option `sessions.hideFromList` (#337): request sessions are children of the app's parent session. Not a pruning
+   * Option `sessions.hideFromList` (#337): a request session is archived right after creation (#751). Not a pruning
    * limit: `limitsFor` does not copy it, and it does not start a sweep.
    */
   readonly hideFromList?: boolean

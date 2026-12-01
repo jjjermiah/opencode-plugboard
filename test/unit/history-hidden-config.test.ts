@@ -38,32 +38,30 @@ describe("option sessions.hideFromList (#337)", () => {
     expect(() => parseOptions({ keys: { bot: KEY }, sessions: { hiden: true } })).toThrow(/known: maxSessions, maxAgeDays, hideFromList/)
   })
 
-  test("hideFromList with a per-user promptCache anchor is refused: the parent is one per app", () => {
-    expect(() => parseOptions({ keys: { bot: KEY }, sessions: { hideFromList: true }, promptCache: { affinity: "anchor", scope: "user" } })).toThrow(/scope `user`/)
-    expect(() => parseOptions({ keys: { bot: KEY }, apps: { bot: { sessions: { hideFromList: true }, promptCache: { affinity: "anchor", scope: "user" } } } })).toThrow(/scope `user`/)
+  test("hideFromList with a per-user promptCache anchor is accepted: each end user's requests stay under that user's anchor", () => {
+    const options = parseOptions({ keys: { bot: KEY }, sessions: { hideFromList: true }, promptCache: { affinity: "anchor", scope: "user" } })
+    expect(options.promptCache).toEqual({ affinity: "anchor", scope: "user" })
+    expect(options.sessions.hideFromList).toBe(true)
   })
 
-  test("hideFromList with an app-scope promptCache anchor is accepted: one parent serves both", () => {
+  test("hideFromList with an app-scope promptCache anchor is accepted: the anchor is the cache key", () => {
     const options = parseOptions({ keys: { bot: KEY }, sessions: { hideFromList: true }, promptCache: { affinity: "anchor", scope: "app" } })
     expect(options.promptCache).toEqual({ affinity: "anchor", scope: "app" })
   })
 
-  test("with keys, the keyless `default` app is not checked: a global hideFromList + user-scope pair does not refuse when every real app opts out", () => {
-    const options = parseOptions({
-      keys: { a: KEY, b: "sk-plug-b-test-key-0123456789" },
-      sessions: { hideFromList: true },
-      promptCache: { affinity: "anchor", scope: "user" },
-      apps: { a: { sessions: { hideFromList: false } }, b: { sessions: { hideFromList: false } } },
-    })
-    expect(options.apps.a?.sessions?.hideFromList).toBe(false)
-    expect(options.apps.b?.sessions?.hideFromList).toBe(false)
+  test("a named app keeps hideFromList and its own per-user anchor", () => {
+    const options = parseOptions({ keys: { bot: KEY }, sessions: { hideFromList: true }, apps: { bot: { promptCache: { affinity: "anchor", scope: "user" } } } })
+    expect(options.sessions.hideFromList).toBe(true)
+    expect(options.apps.bot?.promptCache).toEqual({ affinity: "anchor", scope: "user" })
   })
 
-  test("without keys, the keyless `default` app is the one checked", () => {
-    expect(() => parseOptions({ sessions: { hideFromList: true }, promptCache: { affinity: "anchor", scope: "user" } })).toThrow(/app `default` sets `sessions.hideFromList`/)
+  test("the keyless default app keeps hideFromList and a per-user anchor", () => {
+    const options = parseOptions({ sessions: { hideFromList: true }, promptCache: { affinity: "anchor", scope: "user" } })
+    expect(options.sessions.hideFromList).toBe(true)
+    expect(options.promptCache).toEqual({ affinity: "anchor", scope: "user" })
   })
 
-  test("a per-user promptCache is fine when hideFromList is off for that app", () => {
+  test("an app can turn hideFromList off and still set a per-user promptCache anchor", () => {
     const options = parseOptions({
       keys: { bot: KEY },
       sessions: { hideFromList: true },

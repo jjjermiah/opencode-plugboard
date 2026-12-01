@@ -16,8 +16,9 @@
  *
  * The anchor id is stored in the plugin's host storage (`affinity/...`), so it survives a restart.
  *
- * Option `sessions.hideFromList` (#337) reuses this store: the app-scope record (`affinity/<app>/anchor/app/`) is the
- * app's parent, which OpenCode's top-level lists do not show, so its request sessions are hidden with it. Same recovery.
+ * Option `sessions.hideFromList` (#337) makes no anchor of its own: a request session is a root, archived right after it is
+ * created, so no parent exists to wake (#751). An app that also sets affinity `anchor` keeps this store and its parented
+ * children; the anchor and the child are archived, and that case still wakes the anchor when a child settles.
  */
 
 import { DEFAULT_MAX_ANCHORS, type AffinityScope, type PromptCache } from "../config.js"

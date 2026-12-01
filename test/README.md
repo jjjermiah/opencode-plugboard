@@ -149,7 +149,7 @@ A stand-in `Plugin.Context` that records every domain call (`session.hook`, `age
 
 ### `session.ts`
 
-- `FakeSessionPort`: records `created`, `prompted`, `interrupted`; `script.create | prompt | interrupt` override an answer (fail, hold, custom IDs). Default IDs are `ses_1`, `ses_2`, ...
+- `FakeSessionPort`: records `created`, `prompted`, `interrupted`, `removed`, `archived` and the call `order`; `script.create | prompt | interrupt | remove | archive` override an answer (fail, hold, custom IDs). Default IDs are `ses_1`, `ses_2`, ...
 - `FakeHistoryPort`: `ctx.storage` and `session.remove` in memory. `entries` (sorted scans with `after` and `limit`), `sessions` the host still has, `failing` sessions whose delete rejects, `removed`.
 - `bus(sessionID)`: host bus envelopes for `SessionStore.dispatch`: `textDelta`, `textEnded`, `reasoningDelta`, `toolInputStarted`, `toolCalled`, `usage`, `stepEnded`, `stepFailed`, `executionSucceeded | Failed | Interrupted`. Token records use the host's non-overlapping breakdown (`HostTokens`); errors are the host's `SessionError` (`HostError`, with the provider's raw `response.body`).
 

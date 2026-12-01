@@ -532,6 +532,14 @@ export const MUTATIONS: readonly Mutation[] = [
     tests: ["test/session/affinity.test.ts", "test/session/hidden.test.ts"],
   },
   {
+    id: "I31-hidden-session-not-archived",
+    invariant: "I31",
+    file: "src/session/caller.ts",
+    find: "        if (hidden) await archive(sessionID)",
+    replace: "        if (false) await archive(sessionID)",
+    tests: ["test/session/hidden.test.ts"],
+  },
+  {
     id: "I8-opencode-tools-reject-subagent",
     invariant: "I8",
     file: "src/config.ts",

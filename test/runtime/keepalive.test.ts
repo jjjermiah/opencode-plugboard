@@ -116,7 +116,8 @@ describe("#310 the keep-alive runs after setup, on the interval", () => {
     expect(childCreates(spy).every((call) => (call.args[0] as { title: string }).title === KEEP_ALIVE_TITLE)).toBe(true)
     // Parent is ses_keep_1, the first child ses_keep_2, the second ses_keep_3: each tick removes the child before it.
     expect(removedIDs(spy).slice(0, 2)).toEqual(["ses_keep_2", "ses_keep_3"])
-    expect(callsOf(spy, "session.update")).toEqual([])
+    // The parent is archived once, when it is made; the children are hidden by their parent and never archived.
+    expect(callsOf(spy, "session.update")).toEqual([expect.objectContaining({ args: [{ sessionID: "ses_keep_1", archived: true }] })])
   })
 
   test("the first tick creates the parent with no location argument (so it is this Location), denies it every permission, and stores its id", async () => {
@@ -134,11 +135,23 @@ describe("#310 the keep-alive runs after setup, on the interval", () => {
     expect(childCreates(spy)[0]!.args[0]).toEqual({ title: KEEP_ALIVE_TITLE, parentID: "ses_keep_1" })
   })
 
+  test("#751 the parent is archived as soon as it is created, so it is not a row in the lists", async () => {
+    const host = fakeHost()
+    const { spy } = load(await options(), "/projects/a", host.respond)
+    await until(async () => childCreates(spy).length >= 1, 2_000, "a child under the new parent")
+    expect(callsOf(spy, "session.update")).toEqual([expect.objectContaining({ args: [{ sessionID: "ses_keep_1", archived: true }] })])
+    // The archive lands between the parent's create and its stored id, and the keep-alive goes on.
+    const updates = spy.calls.filter((call) => call.path === "session.update")
+    expect(updates[0]!.phase).toBe("after-setup")
+    expect(callsOf(spy, "session.update").every((call) => (call.args[0] as { sessionID: string }).sessionID === "ses_keep_1")).toBe(true)
+  })
+
   test("a parent stored by an earlier plugboard is reused as the parent; only children are created", async () => {
     const host = fakeHost({ stored: { [KEEP_ALIVE_KEY]: "ses_old" } })
     const { spy } = load(await options(), "/projects/a", host.respond)
     await until(async () => childCreates(spy).length >= 1, 2_000, "a child under the stored parent")
     expect(parentCreates(spy)).toEqual([])
+    expect(callsOf(spy, "session.update")).toEqual([])
     expect((childCreates(spy)[0]!.args[0] as { parentID: string }).parentID).toBe("ses_old")
   })
 

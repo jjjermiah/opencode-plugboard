@@ -14,6 +14,7 @@ import type { SessionContext } from "@opencode/plugin/effect/session"
 import { Effect, Schema } from "effect"
 import type { CatalogCost, CatalogModel } from "../contract.js"
 import type { KeepAliveHost } from "../keepalive.js"
+import { logWarn } from "../log.js"
 import type { OperatorRule } from "./seeds.js"
 
 export type HostContext = Plugin.Context
@@ -49,6 +50,12 @@ export interface SessionPort {
   interrupt(sessionID: string): Promise<void>
   /** Deletes a host session. Used only for a session that was created after its request was aborted (#155). */
   remove(sessionID: string): Promise<void>
+  /**
+   * Archives a session (`ctx.session.update({ archived: true })`), which keeps it out of OpenCode's session lists and app home
+   * screen. Only input a person types through the HTTP API unarchives a session; an in-process prompt does not, so a session
+   * archived before its prompt stays archived (#751).
+   */
+  archive(sessionID: string): Promise<void>
   /** The content of skill `id` in the Location at `directory`, or undefined when there is none. Briefly cached per directory. */
   skill(directory: string, id: string): Promise<string | undefined>
   /** The agent `id` in the Location at `directory` (its `system` prompt may be absent), or undefined when there is none. */
@@ -186,6 +193,7 @@ export function createSessionPort(ctx: HostContext): SessionPort {
       ),
     interrupt: (sessionID) => run(ctx.session.interrupt({ sessionID: hostSessionID(sessionID) } satisfies Parameters<HostSession["interrupt"]>[0])).then(() => undefined),
     remove: (sessionID) => run(ctx.session.remove({ sessionID: hostSessionID(sessionID) } satisfies Parameters<HostSession["remove"]>[0])).then(() => undefined),
+    archive: (sessionID) => run(ctx.session.update({ sessionID: hostSessionID(sessionID), archived: true } satisfies Parameters<HostSession["update"]>[0])).then(() => undefined),
     agentRules: async (directory, id) => {
       const listed = await run(ctx.agent.list({ location: { directory } }))
       const agent = id === undefined ? listed.data.find((item) => item.mode !== "subagent" && !item.hidden) : listed.data.find((item) => item.id === id)
@@ -357,7 +365,18 @@ export function createKeepAliveHost(ctx: HostContext, storage: StoragePort): Kee
           metadata: { plugboard: "keep-alive" },
           permissions: [{ action: "*", resource: "*", effect: "deny" }],
         }),
-      ).then((created) => String(created.id)),
+      ).then(async (created) => {
+        const id = String(created.id)
+        // #751: the parent is archived as soon as it exists, so it is not one stable row in OpenCode's lists. A host that
+        // cannot archive leaves it visible; the tick goes on, since a hidden row is not worth a failed keep-alive.
+        try {
+          await Effect.runPromise(ctx.session.update({ sessionID: hostSessionID(id), archived: true } satisfies Parameters<HostSession["update"]>[0]))
+        } catch (error) {
+          // Not worth a failed keep-alive: the parent is reused on the next tick, so this is one line per server run.
+          logWarn("location.keepalive_archive_failed", { sessionID: id, error: describeError(error) })
+        }
+        return id
+      }),
     createChild: (title, parentID) =>
       Effect.runPromise(
         ctx.session.create({ title, parentID: hostSessionID(parentID) as NonNullable<HostCreate["parentID"]> }).pipe(
