@@ -14,7 +14,14 @@ Work is tracked in [GitHub issues](https://github.com/jjjermiah/opencode-plugboa
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- **A hidden request session is archived, not parented** ([#751](https://github.com/jjjermiah/opencode-plugboard/issues/751)). With `sessions.hideFromList` on, each request session is now a root session, archived right after it is created and before its prompt. OpenCode's lists ask for unarchived sessions, and an in-process prompt does not unarchive, so the session stays out of the TUI and the app home screen while it runs and after. The old design made every request a child of one `plugboard: <app>` session, and OpenCode 2.4.3 treats a child as a subagent: when it settles, completed or interrupted, the host writes a `<background-result kind="subagent">` message into the parent and wakes it for a model turn with no new input. One app's anchor held 654 children, 486 of them interrupted, plus 98 background-result messages and 92 empty parent turns, the largest a cache write of about 27k tokens; cancelled requests are common because a client that disconnects is interrupted after 2 s. A root has no parent to report to, so none of that can happen. When the archive call fails the request still runs and `sessions.archive_failed` is logged once per app; OpenCode 2.0.x cannot archive, so there hidden sessions stay visible. Existing `plugboard: <app>` parents are left alone: archive or delete them yourself.
+- **A hidden app with `promptCache` affinity `anchor` keeps its parented children, and both ends are archived** ([#751](https://github.com/jjjermiah/opencode-plugboard/issues/751)). The provider cache key is the parent session id, so those children must stay children. The anchor is archived once when it is created and each child is archived with it, so the lists stay empty, and that case still wakes the anchor on every settled child. The load check that refused `sessions.hideFromList` with a per-user anchor is gone: nothing needs one parent per app any more, so scope `app` and scope `user` both work.
+
+### Fixed
+
+- **The keep-alive parent is archived** ([#751](https://github.com/jjjermiah/opencode-plugboard/issues/751)). `plugboard keep-alive` was the one stable plugboard row in OpenCode's session lists. It is archived when it is created, and a parent stored by an earlier version is archived the first time a tick reuses it, so an existing row disappears after the upgrade. A host that refuses the archive logs a warning and leaves the tick running.
 
 ## [0.68.0] - 2026-11-27: Hands Off Their Children
 

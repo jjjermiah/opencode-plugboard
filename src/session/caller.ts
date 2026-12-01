@@ -18,7 +18,7 @@
 
 import { randomUUID } from "node:crypto"
 import { raceAbort } from "../abort.js"
-import { DEFAULT_APP, DEFAULT_OPENCODE_TOOL_CALLS, DEFAULT_OPENCODE_TOOL_STEPS, appPolicy, isAppName, type AppPolicy, type AffinityScope, type PlugboardOptions, type PromptCache } from "../config.js"
+import { DEFAULT_APP, DEFAULT_OPENCODE_TOOL_CALLS, DEFAULT_OPENCODE_TOOL_STEPS, appPolicy, isAppName, type AppPolicy, type PlugboardOptions, type PromptCache } from "../config.js"
 import { isPlugError, type CallContext, type ModelCaller, type PlugError, type PlugEvent, type PlugRequest } from "../contract.js"
 import { debugEnabled, log, logDebug, logError, logRequest, logWarn } from "../log.js"
 import { currentRecorder } from "../record.js"
@@ -108,7 +108,10 @@ const failure = (status: number, message: string, code: string): PlugEvent => ({
 
 /** The anchor session's title (`plugboard anchor: <app>[/<key>]`); it is never prompted. */
 const anchorTitle = (app: string, key: string): string => (key === "" ? `plugboard anchor: ${app}` : `plugboard anchor: ${app}/${key}`)
-/** The parent of an app with `sessions.hideFromList` (#337): one per app, titled `plugboard: <app>`. Never prompted, never indexed. */
+/**
+ * The anchor of an app with `sessions.hideFromList` (#337) and `promptCache` affinity `anchor`: titled `plugboard: <app>`.
+ * It is made for the cache key, never prompted and never indexed, and archived once it exists (#751).
+ */
 const hiddenParentTitle = (app: string): string => `plugboard: ${app}`
 
 const notFound = (message: string): PlugError => ({ status: 404, kind: "not_found", message, code: "model_not_found", param: "model" })
@@ -287,8 +290,8 @@ export function createSessionCaller(deps: SessionCallerDeps): ModelCaller {
   const affinity = deps.affinity
   const apps = deps.apps ?? {}
   const remoteImages = deps.remoteImages ?? false
-  // Apps whose hidden parent could not be made (the cap), so the warning is logged once per app and process.
-  const unparentedWarned = new Set<string>()
+  // Apps whose request session could not be archived, so the warning is logged once per app and process.
+  const archiveWarned = new Set<string>()
 
   return {
     async *stream(called: PlugRequest, context: CallContext): AsyncGenerator<PlugEvent> {
@@ -511,15 +514,27 @@ export function createSessionCaller(deps: SessionCallerDeps): ModelCaller {
         context.stopAnswer?.addEventListener("abort", onStopAnswer, { once: true })
         if (context.stopAnswer?.aborted) onStopAnswer()
 
-        // 3c. Prompt-cache affinity (#80): under an anchor the request session is its child, so the provider cache key
-        // stays the anchor's id across requests (src/session/affinity.ts). `sessions.hideFromList` (#337) uses the same parent
-        // machinery: the app-scope anchor, which an app's promptCache app-scope anchor shares.
+        // 3c. Prompt-cache affinity (#80): under an anchor the request session is its child, so the provider cache key stays
+        // the anchor's id across requests (src/session/affinity.ts). `sessions.hideFromList` (#337) makes the request session a
+        // root and archives it as soon as it exists (#751): with no parent the host never treats the session as a subagent and
+        // never wakes anything. An app that also sets `promptCache` affinity `anchor` keeps its parented children, because the
+        // cache key is the anchor; the anchor and the child are archived, and that case still wakes the anchor on every child.
         const cache = appPolicy({ apps }, app)?.promptCache ?? deps.promptCache ?? PROMPT_CACHE_OFF
         const hidden = (appPolicy({ apps }, app)?.sessions?.hideFromList ?? deps.hideFromList) === true
-        const anchored = cache.affinity === "anchor" || hidden
-        const keyScope: AffinityScope = hidden ? "app" : cache.scope
-        const scope = affinity && anchored ? (hidden ? "" : scopeKey(cache, called)) : undefined
+        const anchored = cache.affinity === "anchor"
+        const scope = affinity && anchored ? scopeKey(cache, called) : undefined
         const modelRef = { providerID: request.ref.providerID, id: request.ref.id, ...(request.ref.variant ? { variant: request.ref.variant } : {}) }
+        // Archive on the host, never failing the request: a visible session is better than a failed request. Warned once per
+        // app and process, so a host that cannot archive (2.0.x has no `archived`) does not log a line per request.
+        const archive = async (sessionID: string): Promise<void> => {
+          try {
+            await port.archive(sessionID)
+          } catch (error) {
+            if (archiveWarned.has(app)) return
+            archiveWarned.add(app)
+            logWarn("sessions.archive_failed", { requestID, app, sessionID, error: describeError(error) })
+          }
+        }
         const makeAnchor = (): Promise<string> =>
           port
             .create({
@@ -529,10 +544,13 @@ export function createSessionCaller(deps: SessionCallerDeps): ModelCaller {
               metadata: { plugboard: { app, anchor: true } },
               permissions: requestPermissions([]),
             })
-            .then((made) => String(made.id))
+            .then(async (made) => {
+              if (hidden) await archive(made.id)
+              return String(made.id)
+            })
         let parentID: string | undefined
         const maxAnchors = maxAnchorsOf(cache)
-        if (affinity && scope !== undefined) parentID = await raceAbort(affinity.anchor(app, keyScope, scope, maxAnchors, makeAnchor), context.signal)
+        if (affinity && scope !== undefined) parentID = await raceAbort(affinity.anchor(app, cache.scope, scope, maxAnchors, makeAnchor), context.signal)
         if (context.signal.aborted) return
 
         const makeChild = (parent: string | undefined) => {
@@ -546,10 +564,15 @@ export function createSessionCaller(deps: SessionCallerDeps): ModelCaller {
             ...(parent === undefined ? {} : { parentID: parent }),
           })
           return raceAbort(creating, context.signal).catch((error) => {
-            // The host keeps creating after the abort. A session that lands now is in no index, so it is removed.
+            // The host keeps creating after the abort. A session that lands now is in no index, so it is removed; when the
+            // app hides its sessions and that removal fails, it is archived instead, so the root does not stay visible.
             if (context.signal.aborted)
               void creating.then(
-                (late) => port.remove(late.id).catch((removeError) => logError("session.late_remove_failed", { requestID, app, sessionID: late.id, error: describeError(removeError) })),
+                (late) =>
+                  port.remove(late.id).catch(async (removeError) => {
+                    logError("session.late_remove_failed", { requestID, app, sessionID: late.id, error: describeError(removeError) })
+                    if (hidden) await archive(late.id)
+                  }),
                 () => {},
               )
             throw error
@@ -562,13 +585,8 @@ export function createSessionCaller(deps: SessionCallerDeps): ModelCaller {
           // The anchor was deleted in OpenCode: forget its record, make one anchor and retry the child once (never more).
           if (!(error instanceof MissingParentError) || affinity === undefined || scope === undefined || parentID === undefined) throw error
           logWarn("affinity.anchor_recreated", { requestID, app, previous: parentID })
-          parentID = await raceAbort(affinity.replace(app, keyScope, scope, parentID, maxAnchors, makeAnchor), context.signal)
+          parentID = await raceAbort(affinity.replace(app, cache.scope, scope, parentID, maxAnchors, makeAnchor), context.signal)
           created = await makeChild(parentID)
-        }
-        // A hidden app without its parent (at the cap) runs top-level, visible in the lists. Warned once per app, not per request.
-        if (hidden && parentID === undefined && scope !== undefined && !unparentedWarned.has(app)) {
-          unparentedWarned.add(app)
-          logWarn("sessions.hide_from_list_parent_unavailable", { requestID, app })
         }
         sessionID = String(created.id)
         sessions.register({ sessionID, app, requestID, request, collector, prelude })
@@ -576,6 +594,10 @@ export function createSessionCaller(deps: SessionCallerDeps): ModelCaller {
 
         context.signal.addEventListener("abort", onAbort, { once: true })
         if (context.signal.aborted) return onAbort()
+        // #751: archived before the prompt, after ownership exists (registered, and `onAbort` wired), and raced with the request
+        // signal: a client that leaves while the host stalls settles here, and `finally` then interrupts and releases the session
+        // like any other run that never prompted.
+        if (hidden) await raceAbort(archive(sessionID), context.signal)
 
         // The history id is known from here on: tell the front-end before the first event.
         try {

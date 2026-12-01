@@ -25,7 +25,7 @@ Beside each session, plugboard keeps a record of the HTTP exchange that made it 
 
 In OpenCode the sessions appear as one group per app in the desktop and phone app home screen. In the TUI they are visible in the all-projects view (ctrl+a), not in a project's own list.
 
-With `sessions.hideFromList` they are children of one `plugboard: <app>` parent instead, and the lists show that parent rather than each request. See [Hidden app sessions](configuration.md#hidden-app-sessions). The sessions and their pruning are the same either way.
+With `sessions.hideFromList` each request session is archived as soon as it is created, so the lists stay empty. See [Hidden app sessions](configuration.md#hidden-app-sessions). The sessions and their pruning are the same either way.
 
 ## Pruning
 

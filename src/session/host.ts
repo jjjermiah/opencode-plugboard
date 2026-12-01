@@ -14,6 +14,7 @@ import type { SessionContext } from "@opencode/plugin/effect/session"
 import { Effect, Schema } from "effect"
 import type { CatalogCost, CatalogModel } from "../contract.js"
 import type { KeepAliveHost } from "../keepalive.js"
+import { logWarn } from "../log.js"
 import type { OperatorRule } from "./seeds.js"
 
 export type HostContext = Plugin.Context
@@ -49,6 +50,12 @@ export interface SessionPort {
   interrupt(sessionID: string): Promise<void>
   /** Deletes a host session. Used only for a session that was created after its request was aborted (#155). */
   remove(sessionID: string): Promise<void>
+  /**
+   * Archives a session (`ctx.session.update({ archived: true })`), which keeps it out of OpenCode's session lists and app home
+   * screen. Only input a person types through the HTTP API unarchives a session; an in-process prompt does not, so a session
+   * archived before its prompt stays archived (#751).
+   */
+  archive(sessionID: string): Promise<void>
   /** The content of skill `id` in the Location at `directory`, or undefined when there is none. Briefly cached per directory. */
   skill(directory: string, id: string): Promise<string | undefined>
   /** The agent `id` in the Location at `directory` (its `system` prompt may be absent), or undefined when there is none. */
@@ -110,6 +117,17 @@ const hostSessionID = (id: string): HostSessionID => id as HostSessionID
 
 /** The slice of OpenCode 2.1+'s `ctx.session.list` the sweep uses; absent from the 2.0.x types, so it is declared here. */
 type SessionListChildren = (input: { readonly parentID: HostSessionID; readonly limit: number }) => Effect.Effect<{ readonly data: ReadonlyArray<unknown> }, unknown>
+
+/**
+ * The slice of `ctx.session.update` the archive uses. `archived` arrived in OpenCode 2.1; a 2.0.x host's update input has only
+ * `sessionID`, `title`, `metadata` and `permissions`, so the call is typed here the way `SessionListChildren` is. On such a host
+ * the call rejects, which every caller handles as a warning, never a failed request (I31, #751).
+ */
+type SessionArchive = (input: { readonly sessionID: HostSessionID; readonly archived: boolean }) => Effect.Effect<unknown, unknown>
+
+/** Archives `sessionID` through one cast that compiles against every host in the peer range (2.0.26 included). */
+const archiveSession = (session: HostSession, sessionID: string): Promise<void> =>
+  Effect.runPromise((session as unknown as { readonly update: SessionArchive }).update({ sessionID: hostSessionID(sessionID), archived: true })).then(() => undefined)
 
 type HostCreate = NonNullable<Parameters<HostSession["create"]>[0]>
 type HostModelRef = NonNullable<HostCreate["model"]>
@@ -186,6 +204,7 @@ export function createSessionPort(ctx: HostContext): SessionPort {
       ),
     interrupt: (sessionID) => run(ctx.session.interrupt({ sessionID: hostSessionID(sessionID) } satisfies Parameters<HostSession["interrupt"]>[0])).then(() => undefined),
     remove: (sessionID) => run(ctx.session.remove({ sessionID: hostSessionID(sessionID) } satisfies Parameters<HostSession["remove"]>[0])).then(() => undefined),
+    archive: (sessionID) => archiveSession(ctx.session, sessionID),
     agentRules: async (directory, id) => {
       const listed = await run(ctx.agent.list({ location: { directory } }))
       const agent = id === undefined ? listed.data.find((item) => item.mode !== "subagent" && !item.hidden) : listed.data.find((item) => item.id === id)
@@ -340,16 +359,31 @@ export function createStoragePort(ctx: HostContext): StoragePort {
 }
 
 /**
- * The keep-alive's host calls (src/keepalive.ts): plugin storage for the ids, and `session.create` and `session.remove`.
- * A create without a parent takes no `location`, so it is this plugin's Location, which is what restarts the eviction timer
+ * The keep-alive's host calls (src/keepalive.ts): plugin storage for the ids, `session.create`, `session.remove` and the
+ * archive. A create without a parent takes no `location`, so it is this plugin's Location, which is what restarts the eviction timer
  * (#350). A child create takes its parent's Location. A missing parent (create) or a session already gone (remove) is the
- * host's `Session.NotFoundError`, which the keep-alive treats as absent. The sessions are never registered with the session
- * store, so they are never indexed, pruned or counted in usage.
+ * host's `Session.NotFoundError`, which the keep-alive treats as absent. The archive is attempted once per parent per host and
+ * never rejects, so a host without `archived` leaves the parent visible and the tick runs (#751). The sessions are never
+ * registered with the session store, so they are never indexed, pruned or counted in usage.
  */
 export function createKeepAliveHost(ctx: HostContext, storage: StoragePort): KeepAliveHost {
+  // One archive attempt per parent per host: a reused parent is looked at on every tick, and a call the host refused is not
+  // retried every 30 minutes.
+  const archiveAttempted = new Set<string>()
+  const archive = async (sessionID: string): Promise<void> => {
+    if (archiveAttempted.has(sessionID)) return
+    archiveAttempted.add(sessionID)
+    try {
+      await archiveSession(ctx.session, sessionID)
+    } catch (error) {
+      // Not worth a failed keep-alive: the parent stays visible and the tick goes on.
+      logWarn("location.keepalive_archive_failed", { sessionID, error: describeError(error) })
+    }
+  }
   return {
     get: storage.get,
     put: storage.put,
+    archive,
     createRoot: (title) =>
       Effect.runPromise(
         ctx.session.create({

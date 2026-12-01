@@ -18,6 +18,10 @@ export class FakeSessionPort implements SessionPort {
   readonly prompted: PromptInput[] = []
   readonly interrupted: string[] = []
   readonly removed: string[] = []
+  /** The sessions `archive` was called for, in order (recorded even when the script makes the call fail). */
+  readonly archived: string[] = []
+  /** `create`, `archive`, `prompt`, `interrupt` and `remove` calls with their session id, in the order they were made. */
+  readonly order: string[] = []
   /** The sessions whose stored last assistant message was read (`lastAnswer`), in order. */
   readonly answerReads: string[] = []
   /** Skills and agents the fake app directory has: `skills.set(id, content)`, `agents.set(id, { system })`. */
@@ -35,27 +39,39 @@ export class FakeSessionPort implements SessionPort {
     remove?: (sessionID: string) => Promise<void>
     /** What the host has stored as the session's last assistant message. Default: none. */
     lastAnswer?: (sessionID: string) => Promise<StoredAnswer | undefined>
+    /** Makes `archive` fail, as a host without `archived` does (2.0.x). */
+    archive?: (sessionID: string) => Promise<void>
   } = {}
 
   async create(input: CreateInput): Promise<{ id: string }> {
     const { id } = this.script.create ? await this.script.create(input) : { id: `ses_${this.created.length + 1}` }
     this.created.push({ ...input, id })
+    this.order.push(`create ${id}`)
     return { id }
   }
 
   prompt(input: PromptInput): Promise<unknown> {
     this.prompted.push(input)
+    this.order.push(`prompt ${input.sessionID}`)
     return this.script.prompt ? this.script.prompt(input) : Promise.resolve(undefined)
   }
 
   interrupt(sessionID: string): Promise<void> {
     this.interrupted.push(sessionID)
+    this.order.push(`interrupt ${sessionID}`)
     return this.script.interrupt ? this.script.interrupt(sessionID) : Promise.resolve()
   }
 
   async remove(sessionID: string): Promise<void> {
     this.removed.push(sessionID)
+    this.order.push(`remove ${sessionID}`)
     if (this.script.remove) await this.script.remove(sessionID)
+  }
+
+  async archive(sessionID: string): Promise<void> {
+    this.archived.push(sessionID)
+    this.order.push(`archive ${sessionID}`)
+    if (this.script.archive) await this.script.archive(sessionID)
   }
 
   async lastAnswer(sessionID: string): Promise<StoredAnswer | undefined> {

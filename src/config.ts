@@ -1349,17 +1349,6 @@ export function parseOptions(raw: unknown): PlugboardOptions {
     )
   const sessionUrl = parseSessionUrl(input.sessionUrl)
   const promptCache = parsePromptCache(input.promptCache, "promptCache")
-  // `sessions.hideFromList` parents an app's request sessions under one app-scope parent (#337). A per-user anchor cannot be that parent too.
-  // With keys, `default` is not a usable app (line ~582): only the named apps are checked.
-  const checkedApps = Object.keys(keys).length === 0 ? [DEFAULT_APP] : Object.keys(keys)
-  for (const app of checkedApps) {
-    const hiddenHere = (apps[app]?.sessions?.hideFromList ?? hideFromList) === true
-    const cacheHere = apps[app]?.promptCache ?? promptCache
-    if (hiddenHere && cacheHere?.affinity === "anchor" && cacheHere.scope === "user")
-      throw new Error(
-        `plugboard app \`${app}\` sets \`sessions.hideFromList\` with \`promptCache\` scope \`user\`: the hidden parent is one per app, so it cannot also be the per-user anchor. Use scope \`app\`, or turn one of them off`,
-      )
-  }
   const cors = parseCors(input.cors, keyEntries.length > 0)
   // A first-event deadline at or past a request deadline never fires, so the chain would silently do nothing (#391).
   if (firstEventTimeoutMs !== undefined && firstEventTimeoutMs >= requestTimeoutMs)
