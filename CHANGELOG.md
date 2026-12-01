@@ -14,6 +14,12 @@ Work is tracked in [GitHub issues](https://github.com/jjjermiah/opencode-plugboa
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.69.0] - 2026-12-01: Quiet Archives
+
+**Full diff:** [v0.68.0...v0.69.0](https://github.com/jjjermiah/opencode-plugboard/compare/v0.68.0...v0.69.0)
+
 ### Changed
 
 - **A hidden request session is archived, not parented** ([#751](https://github.com/jjjermiah/opencode-plugboard/issues/751)). With `sessions.hideFromList` on, each request session is now a root session, archived right after it is created and before its prompt. OpenCode's lists ask for unarchived sessions, and an in-process prompt does not unarchive, so the session stays out of the TUI and the app home screen while it runs and after. The old design made every request a child of one `plugboard: <app>` session, and OpenCode 2.4.3 treats a child as a subagent: when it settles, completed or interrupted, the host writes a `<background-result kind="subagent">` message into the parent and wakes it for a model turn with no new input. One app's anchor held 654 children, 486 of them interrupted, plus 98 background-result messages and 92 empty parent turns, the largest a cache write of about 27k tokens; cancelled requests are common because a client that disconnects is interrupted after 2 s. A root has no parent to report to, so none of that can happen. When the archive call fails the request still runs and `sessions.archive_failed` is logged once per app; OpenCode 2.0.x cannot archive, so there hidden sessions stay visible. Existing `plugboard: <app>` parents are left alone: archive or delete them yourself.
@@ -22,6 +28,278 @@ Work is tracked in [GitHub issues](https://github.com/jjjermiah/opencode-plugboa
 ### Fixed
 
 - **The keep-alive parent is archived** ([#751](https://github.com/jjjermiah/opencode-plugboard/issues/751)). `plugboard keep-alive` was the one stable plugboard row in OpenCode's session lists. It is archived when it is created, and a parent stored by an earlier version is archived the first time a tick reuses it, so an existing row disappears after the upgrade. A host that refuses the archive logs a warning and leaves the tick running.
+
+<!-- commit-detail:start -->
+<details>
+<summary>Commit-level detail (21 commits)</summary>
+
+#### Fixes
+
+**fix(session): archive hidden requests instead of parenting them** ([`a4ad4a1`](https://github.com/jjjermiah/opencode-plugboard/commit/a4ad4a1384023a55e0a41891e2bd69dff5d9a11e))
+
+With `sessions.hideFromList` on, every request session used to be a child of one `plugboard: <app>` anchor. OpenCode 2.4.3 treats a child session as a subagent: when it settles, completed or interrupted, the host writes a `<background-result kind="subagent">` message into the parent and wakes it for a model turn with no new input. One app's anchor held 654 children, 486 of them interrupted, 98 background-result messages and 92 empty parent turns, the largest a cache write of about 27k tokens. The anchor was also the one plugboard row that showed in the session lists.
+
+A hidden request session is now a root (no `parentID`), created in the app directory and archived with `ctx.session.update({ archived: true })` right after `session.create` and before its prompt. OpenCode's lists query `archived: false`, and only a person's HTTP prompt unarchives a session, so an in-process prompt leaves it hidden while the host runs it and after. A root has no parent to report to, so nothing wakes. When the host refuses the archive (OpenCode 2.0.x has no archived state) `sessions.archive_failed` is logged once per app and the request still runs: a visible session is better than a failed request. The obsolete `sessions.hide_from_list_parent_unavailable` warning and the `unparentedWarned` set are gone with the parent.
+
+Prompt-cache affinity still works. An app that sets `promptCache` affinity `anchor` keeps its parented children, because the provider cache key is the anchor's session id. The anchor is archived once when it is created and the child is archived with it, and that case still wakes the anchor on every settled child; the configuration docs say so. The load check that refused `hideFromList` with a per-user anchor is removed: no hidden parent is made any more, so app and user scope both work. The keep-alive parent is archived as soon as it is created, so `plugboard keep-alive` is no longer one stable row in the lists, and a failed archive logs and lets the tick continue.
+
+Rejected: keeping the anchor and deleting the reports it receives (the host writes them and wakes the parent itself, so the wake is the cost), and suppressing the wake with a session or automation mode (the plugin API offers none). Archiving is what the host's own home-memory plugin does for its maintenance session (`packages/core/src/plugin/home-memory.ts`).
+
+Validation: `bun run lint`, `bun run format`, `bun run typecheck`, and `bun test` (3938 pass, 130 skip, 0 fail under Bun 1.4.2, the version CI pins; the coverage and test-count floors in `.github/floors/` pass, ratcheted upward). `bun run mutations -- --only I31-hidden-off-still-top-level` and `--only I31-hidden-session-not-archived` are both killed, and `bun run docs:build` passes. Live on an isolated OpenCode 2.4.3 server with its own HOME/XDG, port 4110 and a local OpenAI-compatible model: non-stream and stream `/v1/chat/completions` answered; the app directory's session list with `archived=false` returned 0 rows, while the unfiltered list showed 6 archived roots; a stream killed mid-flight left its session archived with no synthetic subagent message anywhere; the affinity app kept the child parented, archived both ends and showed exactly one wake; the keep-alive parent was archived and absent from the list. The same scenario on origin/main (bf4169fd) showed the anchor as a visible row, 3 synthetic subagent messages (completed, completed, cancelled) and 3 empty assistant turns in the anchor.
+
+Fixes #751
+
+**fix(session): keep the archive call compiling on 2.0.x and stop it stalling a request** ([`c169975`](https://github.com/jjjermiah/opencode-plugboard/commit/c169975a9d7f0f51bf31f293b5b42ce84ca5fcfa))
+
+Review of the previous commit found four things: the archive call typed itself against the pinned host, so the oldest supported host (2.0.26) failed its typecheck; the archive was awaited before the session was registered and before `onAbort` was wired, so an abort during a stalled archive left a created root unowned; a late create whose removal failed was only logged, leaving a visible unindexed root; and a few tests did not exercise what they named.
+
+The archive now goes through one structural helper, `archiveSession` in `src/session/host.ts`, typed like the existing `SessionListChildren` slice. The published 2.0.26 `SessionUpdateInput` has only `sessionID`, `title`, `metadata` and `permissions`, so a literal with `archived` was an excess-property error there; the helper casts once and compiles against both hosts. On a 2.0.x host the call rejects, and every caller handles that as the existing warn-once path (`sessions.archive_failed`, `location.keepalive_archive_failed`), never a crash. Verified with the CI matrix recipe: `bun add --dev --exact @opencode/plugin@2.0.26 effect@4.0.0-rc.112` in a throwaway worktree, which reproduced `host.ts(196,91)` and `host.ts(373,86)` "`archived` does not exist in type `SessionUpdateInput`" on the previous commit, and passes on this one. The pinned 2.4.3 typecheck still passes.
+
+Ownership now comes first: `sessions.register` and the `onAbort` listener run right after `session.create`, and the archive is raced with the request signal (`raceAbort`), so a client that leaves while the host stalls settles, gets `interrupt` and is released, and never sends the prompt. `archive` itself keeps swallowing a host failure. A new gated test holds the archive, aborts, and asserts the stream settles without the gate opening, the session was registered, prompted nothing, was interrupted and released, and was not removed.
+
+When a create lands after an abort, the late cleanup still tries `session.remove` first; if that fails and the app hides its sessions, it now archives the late session instead of only logging, so no visible unindexed root is left behind. A gated test resolves the create after the abort with a failing remove.
+
+Keep-alive: `KeepAliveHost` gained `archive`, attempted once per parent per host and never rejecting, and `keepAliveOnce` calls it for a parent it created and for one stored by an earlier run, so an existing install loses its visible row after the upgrade. The header comment no longer claims the list shows one stable row. Tests cover the archive rejection (warn, tick continues), the reused parent archived once across ticks, and a stored parent archived.
+
+Tests: the anchor-cap test now uses `promptCache.affinity: "anchor"` with an occupied cap, and a separate test pins that `promptCache` off leaves stored anchor records alone. `test/http/affinity.test.ts` adds the hidden per-user case: two named users get an anchor each, archived with their children, and a request without a user is an archived root with no anchor and `x-plugboard-affinity: none`.
+
+Docs and CHANGELOG state the keep-alive parent is archived when created or when a tick first reuses one stored earlier, not "as soon as it is created".
+
+Validation: `bun run lint`, `bun run format`, `bun run typecheck` pass; `bunx bun@1.4.2 test` is 3944 pass, 130 skip, 0 fail; `bunx bun@1.4.2 .github/scripts/test-gates.ts .coverage` reports all floors met with coverage 98.9% lines and 95.6% functions, and the test-count floors ratcheted upward (http 1109, runtime 95, session 510; unit 1974 unchanged). `bun run mutations -- --only I31-hidden-session-not-archived` and `--only I31-hidden-off-still-top-level` are both killed, `since-next --check`, `examples-index --check` and `bun run docs:build` pass.
+
+#### Dependencies
+
+**chore(deps): bump the codeql-action group with 3 updates** ([`fe2fe12`](https://github.com/jjjermiah/opencode-plugboard/commit/fe2fe12f42d2d96ae7f1d069457a4b6d843c4ec9))
+
+Bumps the codeql-action group with 3 updates: [github/codeql-action/init](https://github.com/github/codeql-action), [github/codeql-action/analyze](https://github.com/github/codeql-action) and [github/codeql-action/upload-sarif](https://github.com/github/codeql-action).
+
+
+Updates `github/codeql-action/init` from 4.39.3 to 4.39.5
+- [Release notes](https://github.com/github/codeql-action/releases)
+- [Changelog](https://github.com/github/codeql-action/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/github/codeql-action/compare/33d7b85da1a04171e211befe2c739303b9a4c066...915412ff23e8b7659517e607487dbeae018f2934)
+
+Updates `github/codeql-action/analyze` from 4.39.3 to 4.39.5
+- [Release notes](https://github.com/github/codeql-action/releases)
+- [Changelog](https://github.com/github/codeql-action/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/github/codeql-action/compare/33d7b85da1a04171e211befe2c739303b9a4c066...915412ff23e8b7659517e607487dbeae018f2934)
+
+Updates `github/codeql-action/upload-sarif` from 4.39.3 to 4.39.5
+- [Release notes](https://github.com/github/codeql-action/releases)
+- [Changelog](https://github.com/github/codeql-action/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/github/codeql-action/compare/33d7b85da1a04171e211befe2c739303b9a4c066...915412ff23e8b7659517e607487dbeae018f2934)
+
+--- updated-dependencies:
+- dependency-name: github/codeql-action/init dependency-version: 4.39.5 dependency-type: direct:production update-type: version-update:semver-patch dependency-group: codeql-action
+- dependency-name: github/codeql-action/analyze dependency-version: 4.39.5 dependency-type: direct:production update-type: version-update:semver-patch dependency-group: codeql-action
+- dependency-name: github/codeql-action/upload-sarif dependency-version: 4.39.5 dependency-type: direct:production update-type: version-update:semver-patch dependency-group: codeql-action ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump openai in /examples/langchain-python** ([`fab2fb1`](https://github.com/jjjermiah/opencode-plugboard/commit/fab2fb15d16563117074372f3d5c1f2078a4c2c8))
+
+Bumps [openai](https://github.com/openai/openai-python) from 3.55.1 to 3.60.0.
+- [Release notes](https://github.com/openai/openai-python/releases)
+- [Changelog](https://github.com/openai/openai-python/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/openai/openai-python/compare/v3.55.1...v3.60.0)
+
+--- updated-dependencies:
+- dependency-name: openai dependency-version: 3.60.0 dependency-type: direct:production update-type: version-update:semver-minor ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump openai in /examples/openai-agents** ([`6057cca`](https://github.com/jjjermiah/opencode-plugboard/commit/6057cca40edc74d1262ec553cb8ab60ce50c36f4))
+
+Bumps [openai](https://github.com/openai/openai-python) from 3.55.1 to 3.60.0.
+- [Release notes](https://github.com/openai/openai-python/releases)
+- [Changelog](https://github.com/openai/openai-python/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/openai/openai-python/compare/v3.55.1...v3.60.0)
+
+--- updated-dependencies:
+- dependency-name: openai dependency-version: 3.60.0 dependency-type: direct:production update-type: version-update:semver-minor ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump pydantic from 2.14.3 to 2.14.4 in /examples/instructor** ([`42d0967`](https://github.com/jjjermiah/opencode-plugboard/commit/42d0967afaef5caf7f560330e5bf5396a4c7155e))
+
+Bumps [pydantic](https://github.com/pydantic/pydantic) from 2.14.3 to 2.14.4.
+- [Release notes](https://github.com/pydantic/pydantic/releases)
+- [Changelog](https://github.com/pydantic/pydantic/blob/main/HISTORY.md)
+- [Commits](https://github.com/pydantic/pydantic/compare/v2.14.3...v2.14.4)
+
+--- updated-dependencies:
+- dependency-name: pydantic dependency-version: 2.14.4 dependency-type: direct:production update-type: version-update:semver-patch ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump pydantic in /examples/openai-python** ([`43d93e8`](https://github.com/jjjermiah/opencode-plugboard/commit/43d93e8c4ca11226c2210b2961f827d757b7a6e4))
+
+Bumps [pydantic](https://github.com/pydantic/pydantic) from 2.14.3 to 2.14.4.
+- [Release notes](https://github.com/pydantic/pydantic/releases)
+- [Changelog](https://github.com/pydantic/pydantic/blob/main/HISTORY.md)
+- [Commits](https://github.com/pydantic/pydantic/compare/v2.14.3...v2.14.4)
+
+--- updated-dependencies:
+- dependency-name: pydantic dependency-version: 2.14.4 dependency-type: direct:production update-type: version-update:semver-patch ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump pydantic in /examples/openai-agents** ([`64499be`](https://github.com/jjjermiah/opencode-plugboard/commit/64499be8bb2e7d44e454c6eda8a0423abc7a4207))
+
+Bumps [pydantic](https://github.com/pydantic/pydantic) from 2.14.3 to 2.14.4.
+- [Release notes](https://github.com/pydantic/pydantic/releases)
+- [Changelog](https://github.com/pydantic/pydantic/blob/main/HISTORY.md)
+- [Commits](https://github.com/pydantic/pydantic/compare/v2.14.3...v2.14.4)
+
+--- updated-dependencies:
+- dependency-name: pydantic dependency-version: 2.14.4 dependency-type: direct:production update-type: version-update:semver-patch ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump openai from 3.55.1 to 3.60.0 in /examples/pydantic-ai** ([`94ade27`](https://github.com/jjjermiah/opencode-plugboard/commit/94ade2754dee0803df98a9aa8d6557a65c57fccf))
+
+Bumps [openai](https://github.com/openai/openai-python) from 3.55.1 to 3.60.0.
+- [Release notes](https://github.com/openai/openai-python/releases)
+- [Changelog](https://github.com/openai/openai-python/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/openai/openai-python/compare/v3.55.1...v3.60.0)
+
+--- updated-dependencies:
+- dependency-name: openai dependency-version: 3.60.0 dependency-type: direct:production update-type: version-update:semver-minor ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump litellm from 1.110.1 to 1.111.0 in /examples/dspy** ([`4d69974`](https://github.com/jjjermiah/opencode-plugboard/commit/4d699740534bb9f89394dabcdc111ab5b7f74afb))
+
+Bumps [litellm](https://github.com/BerriAI/litellm) from 1.110.1 to 1.111.0.
+- [Release notes](https://github.com/BerriAI/litellm/releases)
+- [Commits](https://github.com/BerriAI/litellm/compare/v1.110.1...v1.111.0)
+
+--- updated-dependencies:
+- dependency-name: litellm dependency-version: 1.111.0 dependency-type: direct:production update-type: version-update:semver-minor ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump pydantic in /examples/litellm-client** ([`3430d05`](https://github.com/jjjermiah/opencode-plugboard/commit/3430d056d15c5ebed6337ebbe1edf0624f04cee0))
+
+Bumps [pydantic](https://github.com/pydantic/pydantic) from 2.14.3 to 2.14.4.
+- [Release notes](https://github.com/pydantic/pydantic/releases)
+- [Changelog](https://github.com/pydantic/pydantic/blob/main/HISTORY.md)
+- [Commits](https://github.com/pydantic/pydantic/compare/v2.14.3...v2.14.4)
+
+--- updated-dependencies:
+- dependency-name: pydantic dependency-version: 2.14.4 dependency-type: direct:production update-type: version-update:semver-patch ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump pydantic from 2.14.3 to 2.14.4 in /examples/dspy** ([`782e0e2`](https://github.com/jjjermiah/opencode-plugboard/commit/782e0e277275c8cc5f9513243de769278358aca0))
+
+Bumps [pydantic](https://github.com/pydantic/pydantic) from 2.14.3 to 2.14.4.
+- [Release notes](https://github.com/pydantic/pydantic/releases)
+- [Changelog](https://github.com/pydantic/pydantic/blob/main/HISTORY.md)
+- [Commits](https://github.com/pydantic/pydantic/compare/v2.14.3...v2.14.4)
+
+--- updated-dependencies:
+- dependency-name: pydantic dependency-version: 2.14.4 dependency-type: direct:production update-type: version-update:semver-patch ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump openai in /examples/litellm-client** ([`f5da677`](https://github.com/jjjermiah/opencode-plugboard/commit/f5da677d5b81152fc3dbce9139bf3ba8fe8d7ab9))
+
+Bumps [openai](https://github.com/openai/openai-python) from 3.55.1 to 3.60.0.
+- [Release notes](https://github.com/openai/openai-python/releases)
+- [Changelog](https://github.com/openai/openai-python/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/openai/openai-python/compare/v3.55.1...v3.60.0)
+
+--- updated-dependencies:
+- dependency-name: openai dependency-version: 3.60.0 dependency-type: direct:production update-type: version-update:semver-minor ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump langchain-core in /examples/langchain-python** ([`81525c2`](https://github.com/jjjermiah/opencode-plugboard/commit/81525c2b7ad341222bbe2f8ba6731fc35199bbb5))
+
+Bumps [langchain-core](https://github.com/langchain-ai/langchain) from 1.8.3 to 1.8.5.
+- [Release notes](https://github.com/langchain-ai/langchain/releases)
+- [Commits](https://github.com/langchain-ai/langchain/compare/langchain-core==1.8.3...langchain-core==1.8.5)
+
+--- updated-dependencies:
+- dependency-name: langchain-core dependency-version: 1.8.5 dependency-type: direct:production update-type: version-update:semver-patch ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump pyasn1 from 0.6.4 to 0.6.5 in /examples/autogen** ([`6b11fc1`](https://github.com/jjjermiah/opencode-plugboard/commit/6b11fc189635205951677785d9b6e9913181bef5))
+
+Bumps [pyasn1](https://github.com/pyasn1/pyasn1) from 0.6.4 to 0.6.5.
+- [Release notes](https://github.com/pyasn1/pyasn1/releases)
+- [Changelog](https://github.com/pyasn1/pyasn1/blob/main/CHANGES.rst)
+- [Commits](https://github.com/pyasn1/pyasn1/compare/v0.6.4...v0.6.5)
+
+--- updated-dependencies:
+- dependency-name: pyasn1 dependency-version: 0.6.5 dependency-type: indirect ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump certifi in /examples/langchain-google-genai** ([`1c807be`](https://github.com/jjjermiah/opencode-plugboard/commit/1c807be1343627b62f94808c4316ae32ca54257d))
+
+Bumps [certifi](https://github.com/certifi/python-certifi) from 2026.7.22 to 2026.10.18.
+- [Commits](https://github.com/certifi/python-certifi/compare/2026.07.22...2026.10.18)
+
+--- updated-dependencies:
+- dependency-name: certifi dependency-version: 2026.10.18 dependency-type: indirect ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump openai from 3.55.1 to 3.60.0 in /examples/dspy** ([`8470037`](https://github.com/jjjermiah/opencode-plugboard/commit/84700373e24eb212b271d85285c8d2c864beb7f0))
+
+Bumps [openai](https://github.com/openai/openai-python) from 3.55.1 to 3.60.0.
+- [Release notes](https://github.com/openai/openai-python/releases)
+- [Changelog](https://github.com/openai/openai-python/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/openai/openai-python/compare/v3.55.1...v3.60.0)
+
+--- updated-dependencies:
+- dependency-name: openai dependency-version: 3.60.0 dependency-type: direct:production update-type: version-update:semver-minor ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump pydantic in /examples/pydantic-ai** ([`e3481d2`](https://github.com/jjjermiah/opencode-plugboard/commit/e3481d2d4f58c2b538d5660de781dbc4c2c9c5a5))
+
+Bumps [pydantic](https://github.com/pydantic/pydantic) from 2.14.3 to 2.14.4.
+- [Release notes](https://github.com/pydantic/pydantic/releases)
+- [Changelog](https://github.com/pydantic/pydantic/blob/main/HISTORY.md)
+- [Commits](https://github.com/pydantic/pydantic/compare/v2.14.3...v2.14.4)
+
+--- updated-dependencies:
+- dependency-name: pydantic dependency-version: 2.14.4 dependency-type: direct:production update-type: version-update:semver-patch ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**chore(deps): bump pydantic in /examples/langchain-python** ([`6eebcdf`](https://github.com/jjjermiah/opencode-plugboard/commit/6eebcdfc30e51d15c5efaeec7cf06c6195d24b57))
+
+Bumps [pydantic](https://github.com/pydantic/pydantic) from 2.14.3 to 2.14.4.
+- [Release notes](https://github.com/pydantic/pydantic/releases)
+- [Changelog](https://github.com/pydantic/pydantic/blob/main/HISTORY.md)
+- [Commits](https://github.com/pydantic/pydantic/compare/v2.14.3...v2.14.4)
+
+--- updated-dependencies:
+- dependency-name: pydantic dependency-version: 2.14.4 dependency-type: direct:production update-type: version-update:semver-patch ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+**build(deps): support opencode 2.4.3** ([`6087a3a`](https://github.com/jjjermiah/opencode-plugboard/commit/6087a3a90d0d3467c2f8b4d8cc9e718087f6fa84))
+
+OpenCode published @opencode/plugin 2.4.3. The bump pins it, pins the effect version it uses, and widens the peer ranges only where needed. Opened and checked by .github/workflows/host-bump.yml.
+
+**chore(deps): bump certifi in /examples/langchain-anthropic-python** ([`fa17ddf`](https://github.com/jjjermiah/opencode-plugboard/commit/fa17ddfe521f109d69c8b19e6a94653d44820ce9))
+
+Bumps [certifi](https://github.com/certifi/python-certifi) from 2026.7.22 to 2026.10.18.
+- [Commits](https://github.com/certifi/python-certifi/compare/2026.07.22...2026.10.18)
+
+--- updated-dependencies:
+- dependency-name: certifi dependency-version: 2026.10.18 dependency-type: indirect ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+</details>
+<!-- commit-detail:end -->
 
 ## [0.68.0] - 2026-11-27: Hands Off Their Children
 
@@ -12683,7 +12961,8 @@ package.json gets real metadata, an exports entry, a files allowlist and a 2.0.2
 </details>
 <!-- commit-detail:end -->
 
-[Unreleased]: https://github.com/jjjermiah/opencode-plugboard/compare/v0.68.0...HEAD
+[Unreleased]: https://github.com/jjjermiah/opencode-plugboard/compare/v0.69.0...HEAD
+[0.69.0]: https://github.com/jjjermiah/opencode-plugboard/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/jjjermiah/opencode-plugboard/compare/v0.67.0...v0.68.0
 [0.67.0]: https://github.com/jjjermiah/opencode-plugboard/compare/v0.66.0...v0.67.0
 [0.66.0]: https://github.com/jjjermiah/opencode-plugboard/compare/v0.65.2...v0.66.0
