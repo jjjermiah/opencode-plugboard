@@ -85,7 +85,7 @@
     "lru-cache": "11.5.3",
     "p-queue": "9.3.5",
     "pino": "10.4.0",
-    "safe-stable-stringify": "2.5.0",
+    "safe-stable-stringify": "3.0.1",
     "uplot": "1.6.32"
   },
   "devDependencies": {
