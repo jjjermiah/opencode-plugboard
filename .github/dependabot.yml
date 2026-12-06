@@ -76,6 +76,31 @@ updates:
         update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
+  # Bun projects with only bun.lock. Dependabot's npm ecosystem cannot update them (misconfigured_tooling), so use bun.
+  - package-ecosystem: bun
+    directory: /examples/openai-js
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: bun
+    directory: /examples/vercel-ai-sdk
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: bun
+    directory: /examples/langchain-js
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: bun
+    directory: /examples/tool-bot
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
