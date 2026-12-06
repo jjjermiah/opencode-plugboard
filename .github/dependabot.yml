@@ -21,12 +21,20 @@ updates:
     directory: /examples/litellm-client
     schedule:
       interval: weekly
+    # litellm caps filelock below 4 (filelock 4.x does not resolve), so skip filelock major bumps until litellm allows them.
+    ignore:
+      - dependency-name: filelock
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: uv
     directory: /examples/dspy
     schedule:
       interval: weekly
+    # litellm caps filelock below 4 (filelock 4.x does not resolve), so skip filelock major bumps until litellm allows them.
+    ignore:
+      - dependency-name: filelock
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: uv
