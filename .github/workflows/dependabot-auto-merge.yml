@@ -5,11 +5,15 @@ name: Dependabot auto-merge
 # commit messages, Analyze), so there is no judgment left for anyone to supply, and the PRs otherwise sit green and
 # ignored.
 #
-# workflow_run, not pull_request_target. pull_request_target runs failed to start (startup_failure) on every event
-# from 2026-12-05, including a non-Dependabot pull request, so the trigger itself is the problem. workflow_run starts
-# from the default branch's copy of this file after CI, Commits or CodeQL completes, which is the pattern review-gate.yml
-# already uses. Nothing from the pull request is checked out or run: the job reads the pull request through the API and
-# asks GitHub to merge it under the ruleset's own checks, with the write token.
+# The job sweeps every open Dependabot pull request and asks GitHub to merge each one when its required checks pass.
+# A sweep runs after CI, Commits or CodeQL completes (the same workflow_run pattern as review-gate.yml), on a schedule
+# for pull requests that went green without a new push, and on demand. Auto-merge waits for the ruleset's checks, so a
+# pull request with a failing check is not merged. The schedule matters because a pull request that was already green
+# never triggers a new CI run, so a workflow_run trigger alone never reaches it.
+#
+# workflow_run, not pull_request_target: pull_request_target runs failed to start (startup_failure) on every event from
+# 2026-12-05, including a non-Dependabot pull request. Nothing from a pull request is checked out or run: the job reads
+# pull requests through the API and asks GitHub to merge them under the ruleset's own checks.
 #
 # A merge performed with GITHUB_TOKEN does not start `on: push` workflows. Releases here are tag-triggered
 # (publish.yml), so nothing downstream of these merges is lost; the next real push runs CI as usual.
@@ -17,42 +21,51 @@ on:
   workflow_run:
     workflows: [CI, Commits, CodeQL]
     types: [completed]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
 
 permissions: {}
 
-# One auto-merge decision per commit, however many of the three workflows finish.
+# One sweep at a time; a later trigger waits, then sweeps again, so nothing is skipped.
 concurrency:
-  group: dependabot-auto-merge-${{ github.event.workflow_run.head_sha }}
+  group: dependabot-auto-merge
   cancel-in-progress: false
 
 jobs:
   auto-merge:
     name: Auto-merge
-    # Only a run that succeeded, for a Dependabot branch of this repository. Forks and other actors are skipped.
+    # A completed run only counts when it succeeded; schedule and workflow_dispatch always sweep.
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
-      - name: Enable auto-merge
+      - name: Enable auto-merge on open Dependabot pull requests
         run: |
-          # The pull request for this branch, at the exact commit the run tested. A branch that moved since is skipped.
-          PR_NUMBER=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state open --json number,headRefOid \
-            --jq ".[] | select(.headRefOid == \"$HEAD_SHA\") | .number")
-          if [ -z "$PR_NUMBER" ]; then
-            echo "::notice title=Auto-merge::no open pull request for $HEAD_BRANCH at $HEAD_SHA, nothing to do"
+          # Only this repository's Dependabot branches. Forks and other authors are never listed here.
+          gh pr list --repo "$REPO" --state open --limit 200 \
+            --json number,author,headRefName,isDraft \
+            --jq '.[] | select(.author.login == "app/dependabot" and (.headRefName | startswith("dependabot/")) and (.isDraft | not)) | .number' \
+            > prs.txt
+          if [ ! -s prs.txt ]; then
+            echo "::notice title=Auto-merge::no open Dependabot pull requests"
             exit 0
           fi
-          echo "Enabling auto-merge on #$PR_NUMBER (merge commit, branch deleted on merge)"
-          gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --merge --delete-branch --match-head-commit "$HEAD_SHA"
+          status=0
+          while read -r pr; do
+            echo "Enabling auto-merge on #$pr (merge commit, branch deleted on merge)"
+            # A pull request that cannot take auto-merge (for example a closed one) is reported and the sweep goes on.
+            if ! gh pr merge "$pr" --repo "$REPO" --auto --merge --delete-branch; then
+              echo "::warning title=Auto-merge::could not enable auto-merge on #$pr"
+              status=1
+            fi
+          done < prs.txt
+          exit $status
