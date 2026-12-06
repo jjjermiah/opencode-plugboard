@@ -59,13 +59,11 @@ jobs:
             echo "::notice title=Auto-merge::no open Dependabot pull requests"
             exit 0
           fi
-          status=0
           while read -r pr; do
             echo "Enabling auto-merge on #$pr (merge commit, branch deleted on merge)"
-            # A pull request that cannot take auto-merge (for example a closed one) is reported and the sweep goes on.
+            # GITHUB_TOKEN cannot change workflow files, so a pull request that edits .github/workflows is refused here.
+            # It stays a warning, not a failed run: a failed scheduled run would email the owner every 30 minutes.
             if ! gh pr merge "$pr" --repo "$REPO" --auto --merge --delete-branch; then
-              echo "::warning title=Auto-merge::could not enable auto-merge on #$pr"
-              status=1
+              echo "::warning title=Auto-merge::could not enable auto-merge on #$pr (a workflow file change needs a manual merge)"
             fi
           done < prs.txt
-          exit $status
