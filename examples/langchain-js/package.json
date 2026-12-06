@@ -6,7 +6,7 @@
   "type": "module",
   "dependencies": {
     "@langchain/core": "1.5.2",
-    "@langchain/openai": "1.6.2",
+    "@langchain/openai": "1.8.6",
     "openai": "7.69.0",
     "zod": "4.6.7"
   },
