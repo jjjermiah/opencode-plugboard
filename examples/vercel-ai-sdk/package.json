@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@ai-sdk/openai": "4.0.129",
-    "@ai-sdk/openai-compatible": "3.0.67",
+    "@ai-sdk/openai-compatible": "3.0.99",
     "ai": "7.0.137",
     "zod": "4.6.6"
   },
