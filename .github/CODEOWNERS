@@ -1,4 +1,10 @@
-# Every path has the same owner. GitHub requests the owner's review on a pull request, and OpenSSF Scorecard
-# reads this file. The ruleset does not turn on "Require review from Code Owners", so the review bot's approval
-# (docs/review-bot.md) still satisfies the required review.
-* @jjjermiah
+# Owned paths: GitHub requests the owner's review on a pull request that touches them, and OpenSSF Scorecard
+# reads this file. Dependency bumps under examples/ and the root lockfiles are not listed, so Dependabot PRs
+# no longer request a review. The ruleset does not turn on "Require review from Code Owners", so the review bot's
+# approval (docs/review-bot.md) still satisfies the required review.
+/.github/ @jjjermiah
+/src/ @jjjermiah
+/bin/ @jjjermiah
+/index.ts @jjjermiah
+/rpc.ts @jjjermiah
+/tui.ts @jjjermiah
