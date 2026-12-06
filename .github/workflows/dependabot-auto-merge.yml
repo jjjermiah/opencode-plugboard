@@ -5,36 +5,54 @@ name: Dependabot auto-merge
 # commit messages, Analyze), so there is no judgment left for anyone to supply, and the PRs otherwise sit green and
 # ignored.
 #
-# pull_request_target, not pull_request: workflows run by Dependabot's pull_request events get a read-only
-# GITHUB_TOKEN, and enabling auto-merge needs contents and pull-requests write. Nothing from the pull request is
-# checked out or executed here. The action and gh read the PR through the API, then ask GitHub to merge it under the
-# ruleset's own checks, so the write token never reaches pull request code.
+# workflow_run, not pull_request_target. pull_request_target runs failed to start (startup_failure) on every event
+# from 2026-12-05, including a non-Dependabot pull request, so the trigger itself is the problem. workflow_run starts
+# from the default branch's copy of this file after CI, Commits or CodeQL completes, which is the pattern review-gate.yml
+# already uses. Nothing from the pull request is checked out or run: the job reads the pull request through the API and
+# asks GitHub to merge it under the ruleset's own checks, with the write token.
 #
 # A merge performed with GITHUB_TOKEN does not start `on: push` workflows. Releases here are tag-triggered
 # (publish.yml), so nothing downstream of these merges is lost; the next real push runs CI as usual.
 on:
-  # zizmor: ignore[dangerous-triggers] -- nothing from the pull request is checked out or run; the action and gh only read it through the API
-  pull_request_target:
-    # synchronize covers Dependabot's rebase, which is how an already-open PR picks this up.
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [CI, Commits, CodeQL]
+    types: [completed]
 
 permissions: {}
+
+# One auto-merge decision per commit, however many of the three workflows finish.
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
 
 jobs:
   auto-merge:
     name: Auto-merge
-    # Anything else, a fork included, is not Dependabot and has no business here.
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'jjjermiah/opencode-plugboard'
+    # Only a run that succeeded, for a Dependabot branch of this repository. Forks and other actors are skipped.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
       pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       - name: Enable auto-merge
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
-          echo "Enabling auto-merge (merge commit, branch deleted on merge)"
-          gh pr merge --auto --merge --delete-branch "$PR_URL"
+          # The pull request for this branch, at the exact commit the run tested. A branch that moved since is skipped.
+          PR_NUMBER=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state open --json number,headRefOid \
+            --jq ".[] | select(.headRefOid == \"$HEAD_SHA\") | .number")
+          if [ -z "$PR_NUMBER" ]; then
+            echo "::notice title=Auto-merge::no open pull request for $HEAD_BRANCH at $HEAD_SHA, nothing to do"
+            exit 0
+          fi
+          echo "Enabling auto-merge on #$PR_NUMBER (merge commit, branch deleted on merge)"
+          gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --merge --delete-branch --match-head-commit "$HEAD_SHA"
