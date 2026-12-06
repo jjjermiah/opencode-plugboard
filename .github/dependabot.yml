@@ -15,6 +15,9 @@ updates:
     directory: /examples/instructor
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: filelock
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: uv
@@ -41,24 +44,36 @@ updates:
     directory: /examples/openai-agents
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: filelock
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: uv
     directory: /examples/openai-python
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: filelock
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: uv
     directory: /examples/langchain-python
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: filelock
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: uv
     directory: /examples/pydantic-ai
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: filelock
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: github-actions
